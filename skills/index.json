@@ -1,0 +1,58 @@
+{
+  "academic-writing": {
+    "description": "检查学术段落的行文与论证结构，参照通用规则或用户指定样文作保真改写，提供逐处理由。不用于独立同行评议或推断作者身份。",
+    "path": "skills/academic-writing/SKILL.md"
+  },
+  "cluster-job": {
+    "description": "在调度集群、网页作业平台或允许 tmux 的服务器上申请资源、提交和核对任务、找日志、处理断线、取消与断点恢复。仅查看状态时不启动任务。",
+    "path": "skills/cluster-job/SKILL.md"
+  },
+  "gpu-check": {
+    "description": "只读检查 GPU、驱动、CUDA、PyTorch 或 TensorFlow 的可见性与占用，区分沙盒、容器、集群分配和框架问题。用于排查没有 GPU、CUDA 不可用或训练跑在 CPU。",
+    "path": "skills/gpu-check/SKILL.md"
+  },
+  "metaskill": {
+    "description": "创建、改造、测试或维护 Codex Skill，尤其是把现有工作流转换为 SKILL.md 并接入 MyCodexToolKit。仅使用已有 Skill、执行一次性任务时不触发。",
+    "path": "skills/metaskill/SKILL.md"
+  },
+  "news-chaser": {
+    "description": "查找并核实指定时期的重要新闻，按地区和领域编制有出处的简报。学术新论文追踪用 research-hotspot-follow。",
+    "path": "skills/news-chaser/SKILL.md"
+  },
+  "paper-figure": {
+    "description": "根据自然语言、论文材料、截图或已有 draw.io 文件新建和局部修改可编辑科研图，检查科学关系、布局、连接及预览。完整幻灯片用 ppt-maker。",
+    "path": "skills/paper-figure/SKILL.md"
+  },
+  "paper-reader": {
+    "description": "精读一篇或多篇指定论文，复核证据、判断阅读价值，生成报告与结构导图。批量寻找领域论文用 research-field-survey。",
+    "path": "skills/paper-reader/SKILL.md"
+  },
+  "paper-reviewer": {
+    "description": "模拟独立审稿、证据裁决与论文修订，输出累计修改清单。单纯润色或概括请使用 academic-writing 或 paper-reader。",
+    "path": "skills/paper-reviewer/SKILL.md"
+  },
+  "ppt-maker": {
+    "description": "根据模板、材料或主题规划和制作可编辑的演示文稿，核对事实、设计和逐页预览。单张科研图用 paper-figure。",
+    "path": "skills/ppt-maker/SKILL.md"
+  },
+  "privacy-review": {
+    "description": "创建或修改 Skill、agent、AI 工具、配置和示例后，或准备提交、分享、发布时，检查隐私、凭据和意外同步风险。日常调用工具且未改动工具或发布材料时无需运行。",
+    "path": "skills/privacy-review/SKILL.md"
+  },
+  "research-field-survey": {
+    "description": "调研指定研究方向的主干文献，比较方法路线和演进，整理阅读次序。只看近期新论文用 research-hotspot-follow。",
+    "path": "skills/research-field-survey/SKILL.md"
+  },
+  "research-hotspot-follow": {
+    "description": "查找近期新发表或实质更新的研究论文，区分核心与相关方向并给出阅读建议。不用于全历史综述或自动定时监控。",
+    "path": "skills/research-hotspot-follow/SKILL.md"
+  },
+  "server-connect": {
+    "description": "识别本机、SSH 远端、WSL、容器和集群环境，核实目标端连接与运行位置。用于连接服务器或排查连错环境、认证及命令不可用。",
+    "path": "skills/server-connect/SKILL.md"
+  },
+  "text-readable": {
+    "description": "审校中英文文本的可读性、逻辑与语义保真，也用于按指定栏目复核其他 Skill 的交付稿。外部事实核查或研究审稿请另行处理。",
+    "path": "skills/text-readable/SKILL.md"
+  }
+}

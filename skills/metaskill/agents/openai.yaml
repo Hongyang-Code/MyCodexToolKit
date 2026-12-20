@@ -1,0 +1,3 @@
+interface:
+  display_name: "MetaSkill"
+  short_description: "将重复流程做成可测试的 Codex Skill，并在交付前检查隐私"

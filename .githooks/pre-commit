@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+for interpreter in python3 python py; do
+    if "$interpreter" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+        exec "$interpreter" skills/privacy-review/scripts/scan.py --staged .
+    fi
+done
+echo "Privacy scan requires Python 3.10+ on PATH." >&2
+exit 2
