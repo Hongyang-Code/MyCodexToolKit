@@ -1,7 +1,8 @@
 """MyCodexToolKit: bootstrap, guide maintenance and isolated project checkout."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+import errno
 import hashlib
 import json
 import os
@@ -11,12 +12,19 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDES = tuple(f"guides/{n}.md" for n in ("project", "experiment", "knowledge", "skills"))
 MANAGER = "mycodextoolkit/toolkit.py"
 STATE = "mycodextoolkit/state.json"
 PROJECT = "CodexDir/MyCodexToolKit"
+VERSION = "1.0.1"
 FILES = (*GUIDES, MANAGER)
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
@@ -61,11 +69,16 @@ def read(path):
     return path.read_bytes()
 
 
-def write(path, data):
-    if read(path) == data:
+def write(path, data, *, expected=..., committed=None):
+    current = read(path)
+    if expected is not ...:
+        require(current == expected, f"{path.name} 已发生变化，保留新内容")
+    if current == data:
         return
     if data is None:
         path.unlink()
+        if committed is not None:
+            committed.append(path)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
@@ -79,7 +92,13 @@ def write(path, data):
             tmp.unlink(missing_ok=True)
             raise
     try:
+        if path.name == "exclude" and current is not None and os.name != "nt":
+            tmp.chmod(stat.S_IMODE(path.stat().st_mode))
+        if expected is not ...:
+            require(read(path) == expected, f"{path.name} 已发生变化，保留新内容")
         tmp.replace(path)
+        if committed is not None:
+            committed.append(path)
         require(read(path) == data, f"{path.name} 写入后核验失败")
     finally:
         tmp.unlink(missing_ok=True)
@@ -183,16 +202,36 @@ def validate_index(repo, name=None):
 
 
 @contextmanager
-def locked(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        path.mkdir()
-    except FileExistsError:
-        raise ValueError("另一次操作可能还在进行，先确认其状态再处理锁目录") from None
-    try:
+def locked(path, *, timeout=180, readonly=False):
+    """Lock a stable file, never the file being replaced. Close releases even on exit.
+
+    Never unlink the lock file: concurrent waiters must keep referring to the same inode.
+    Read-only commands may join an existing lock, but never create one.
+    """
+    if readonly and not path.exists():
         yield
-    finally:
-        path.rmdir()
+        return
+    if not readonly:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    require(not path.exists() or path.is_file(), "锁路径异常，请核对旧版锁目录或文件")
+    with path.open("rb" if readonly else "a+b") as stream:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                if os.name == "nt":
+                    stream.seek(0)
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as error:
+                if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"等待 {path.name} 超时，请检查其他操作，勿删除锁文件") from error
+                time.sleep(min(0.05, remaining))
+        yield
 
 
 def installed(home):
@@ -237,30 +276,42 @@ def apply(home, before, after):
     try:
         for rel, value in after.items():
             if before[rel] != value:
-                written.append(rel)
-                write(safe(home, rel), value)
+                write(safe(home, rel), value, expected=before[rel], committed=written)
         require(snapshot(home) == after, "安装校验失败")
     except BaseException:
-        for rel in reversed(written):
-            write(safe(home, rel), before[rel])
+        for target in reversed(written):
+            rel = target.relative_to(home).as_posix()
+            path = safe(home, rel)
+            if read(path) == after[rel]:
+                write(path, before[rel], expected=after[rel])
         raise
 
 
-def deploy(home, repo, url, replace=False, preview=False):
-    files, version = distribution(repo)
-    if preview:
+def home_lock(home, readonly=False):
+    # Older managers use install.lock as a directory. Leave that name available for restore.
+    require(not os.path.lexists(home / "mycodextoolkit/install.lock"),
+            "发现旧版安装锁目录，请先核对旧操作和备份")
+    return locked(safe(home, "mycodextoolkit/config.lock"), readonly=readonly)
+
+
+def deploy(home, repo, url, replace=False, preview=False, ref=None):
+    with home_lock(home, preview):
         state = installed(home)
-        before = snapshot(home)
-        print("目标", home, "版本", version, "来源冲突", bool(state and state["repo"] != url))
-        for name, data in files.items():
-            print(name, "新增" if before[name] is None else "一致" if before[name] == data
-                  else "可更新" if state and digest(before[name]) == state["sha256"][name] else "本地冲突")
-        return
-    with locked(safe(home, "mycodextoolkit/install.lock")):
-        state = installed(home)
-        before = snapshot(home)
-        if state:
+        if state and not preview:
             require(url == state["repo"], "已配置其他来源，不自动切换")
+        # Serialize download as well: a slow earlier update must not commit a stale snapshot.
+        if repo is None:
+            with tempfile.TemporaryDirectory() as temp:
+                files, version = distribution(clone(Path(temp), "kit", url, ref))
+        else:
+            files, version = distribution(repo)
+        before = snapshot(home)
+        if preview:
+            print("目标", home, "版本", version, "来源冲突", bool(state and state["repo"] != url))
+            for name, data in files.items():
+                print(name, "新增" if before[name] is None else "一致" if before[name] == data
+                      else "可更新" if state and digest(before[name]) == state["sha256"][name] else "本地冲突")
+            return
         conflicts = [key for key in FILES if before[key] not in (None, files[key]) and
                      (not state or digest(before[key]) != state["sha256"][key])]
         require(replace or not conflicts,
@@ -282,7 +333,7 @@ def remind_entry(home):
 
 def restore(home, tag, replace):
     require(re.fullmatch(r"\d{8}T\d{12}Z", tag), "备份编号无效")
-    with locked(safe(home, "mycodextoolkit/install.lock")):
+    with home_lock(home):
         base = safe(home, f"mycodextoolkit/backups/{tag}")
         info = json.loads(safe(base, "hashes.json").read_bytes())
         saved = snapshot(base)
@@ -304,39 +355,45 @@ def parent_git(root):
             return here
 
 
+def common_dir(parent):
+    common = Path(git(parent, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    require(common.is_dir() and common == common.resolve(), "Git 公共目录位置异常")
+    return common
+
+
 def protect(root, allow_write):
     parent = parent_git(root)
     if parent is None:
         return
     rel = (root / PROJECT).relative_to(parent).as_posix()
-    require(not git(parent, "ls-files", "--", rel), "父仓库已经跟踪工具库，保留暂存区并停止")
-
-    def ignored():
-        return check_ignore(parent, rel)
-
-    if ignored():
-        return
-    require(allow_write, "父仓库尚未排除工具库，获准后使用 project --exclude")
-    path = Path(git(parent, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
-    common = Path(git(parent, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-    require(path == safe(common, "info/exclude") and common == common.resolve(), "Git 排除文件位置异常")
-    require(not any(ch in rel for ch in "\r\n\\"), "目录名无法安全写入 Git 排除文件")
-    rule = "/" + re.sub(r"([*?\[\]])", r"\\\1", rel) + "/"
-    original = read(path)
-    data = (original or b"") + ("\n" + rule + "\n").encode()
-    require(read(path) == original, "本地排除文件已改变")
-    write(path, data)
-    try:
-        require(ignored(), "排除未生效，请核对项目 .gitignore")
-    except BaseException:
-        if read(path) == data:
-            write(path, original)
-        raise
+    common = common_dir(parent)
+    with locked(safe(common, "mycodextoolkit/exclude.lock"), timeout=30, readonly=not allow_write):
+        path = Path(git(parent, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+        require(path == safe(common, "info/exclude"), "Git 排除文件位置异常")
+        require(not git(parent, "ls-files", "--", rel), "父仓库已经跟踪工具库，保留暂存区并停止")
+        original = read(path)
+        if check_ignore(parent, rel):
+            return
+        require(allow_write, "父仓库尚未排除工具库，获准后使用 project --exclude")
+        require(not any(ch in rel for ch in "\r\n"), "目录名无法安全写入 Git 排除文件")
+        rule = ("/" + re.sub(r"([\\*?\[\]])", r"\\\1", rel) + "/").encode()
+        raw = original or b""
+        require(rule not in raw.splitlines(), "已有排除规则未生效，请核对项目 .gitignore")
+        newline = b"\r\n" if raw.endswith(b"\r\n") else b"\n"
+        data = raw + (newline if raw and not raw.endswith(b"\n") else b"") + rule + newline
+        written = []
+        try:
+            write(path, data, expected=original, committed=written)
+            require(check_ignore(parent, rel), "排除未生效，请核对项目 .gitignore")
+        except BaseException:
+            if written and read(path) == data:
+                write(path, original, expected=data)
+            raise
 
 
 def check_ignore(parent, rel):
     try:
-        return bool(git(parent, "check-ignore", "--", rel + "/"))
+        return bool(git(parent, "check-ignore", "--", "./" + rel + "/"))
     except ValueError:
         return False
 
@@ -354,20 +411,45 @@ def project(root, source, *, name=None, readonly=False, exclude=False, update=Fa
             "CodexDir 属于另一个项目，请先核对项目根")
     if name:
         require(SLUG.fullmatch(name) and len(name) <= 64, "Skill 名称错误")
+    # Hold only the project lock during network I/O. Stage under Git metadata so
+    # git add cannot pick up a partial clone, even after an interrupted download.
+    parent = parent_git(root)
+    if parent is not None:
+        key = digest(root.relative_to(parent).as_posix().casefold().encode())[:24]
+        lock = safe(common_dir(parent), f"mycodextoolkit/project-{key}.lock")
+    else:
+        # Use the same lock across profiles. A plain project may later become a Git repo.
+        key = digest(os.path.normcase(str(root)).encode())
+        lock = safe(Path(tempfile.gettempdir()).resolve(), f"mycodextoolkit-{key}.lock")
+    with locked(lock, readonly=readonly):
+        checkout(root, source, name, readonly, exclude, update, ref,
+                 lock.parent if parent is not None else safe(root, "CodexDir"))
+
+
+def checkout(root, source, name, readonly, exclude, update, ref, staging):
     dest = safe(root, PROJECT)
     if dest.exists():
         check_source(dest, source)
-        require(update or not ref, "已有副本，切换版本请先确认并加 --update")
+        if ref and not update:
+            require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*", ref), "版本名无效")
+            require(head(dest) == git(dest, "rev-parse", "--verify", ref + "^{commit}"),
+                    "已有副本，切换版本请先确认并加 --update")
     else:
         require(not readonly, "只读模式没有可用副本，未创建任何文件")
     protect(root, exclude)
     if not dest.exists():
         dest.parent.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".toolkit-") as temp:
+        with tempfile.TemporaryDirectory(dir=staging, prefix=".toolkit-") as temp:
             staged = clone(Path(temp), "kit", source, ref)
             validate_index(staged, name)
+            protect(root, False)
             require(not os.path.lexists(dest), "目标已出现，保留现有内容")
-            staged.rename(dest)
+            try:
+                staged.rename(dest)
+            except OSError as error:
+                if error.errno == errno.EXDEV or getattr(error, "winerror", None) == 17:
+                    raise ValueError("Git 公共目录与项目跨卷，无法原子移动副本，未安装") from error
+                raise
     elif update:
         require(not git(dest, "status", "--porcelain", "--untracked-files=all"),
                 "本地有修改或未跟踪文件，请先保存或合并")
@@ -387,6 +469,9 @@ def project(root, source, *, name=None, readonly=False, exclude=False, update=Fa
             require(SLUG.fullmatch(key) and row["path"] == entry and
                     git(dest, "ls-tree", target, "--", entry).startswith("100644 blob"),
                     "目标版本入口不完整")
+        require(not git(dest, "status", "--porcelain", "--untracked-files=all"),
+                "下载期间本地有修改，暂停更新")
+        protect(root, False)
         git(dest, "merge", "--ff-only", "--no-overwrite-ignore", target)
     dirty = git(dest, "status", "--porcelain", "--untracked-files=all")
     require(not dirty, "工具库含本地修改，请先检查差异再使用，不自动覆盖")
@@ -420,18 +505,26 @@ def main(argv=None):
     idx.add_argument("--write", action="store_true")
     args = parser.parse_args(argv)
     if args.action == "index":
-        items = {"skills/index.json": skill_index(ROOT),
-                 "release.json": encoded({"version": "1.0.0", "sha256": hashes(manifest(ROOT))})}
-        for path, data in items.items():
-            if args.write:
-                write(safe(ROOT, path), data)
-            require(read(safe(ROOT, path)) == data, f"{path} 过期，请运行 index --write")
-        print("索引和发布文件一致")
+        parent = parent_git(ROOT)
+        guard = (locked(safe(common_dir(parent), "mycodextoolkit/index.lock"), readonly=not args.write)
+                 if parent else nullcontext())
+        with guard:
+            items = {"skills/index.json": skill_index(ROOT),
+                     "release.json": encoded({"version": VERSION, "sha256": hashes(manifest(ROOT))})}
+            for path, data in items.items():
+                if args.write:
+                    write(safe(ROOT, path), data)
+                require(read(safe(ROOT, path)) == data, f"{path} 过期，请运行 index --write")
+            print("索引和发布文件一致")
         return
     home = config_home()
     if args.action == "restore":
         return restore(home, args.tag, args.replace)
-    state = installed(home)
+    with home_lock(home, readonly=True):
+        state = installed(home)
+        if args.action in ("check", "project"):
+            require(state, "没有安装记录，请先按 README 安装")
+            changed = changes(snapshot(home), state)
     if args.action == "install":
         if args.repo:
             url = source_url(args.repo)
@@ -444,19 +537,16 @@ def main(argv=None):
         require(state, "没有安装记录，请先按 README 安装")
         url = state["repo"]
         if args.action == "check":
-            changed = changes(snapshot(home), state)
             print("本机版本", state["version"], home, "备份", safe(home, "mycodextoolkit/backups"))
             require(not changed, "缺失或已修改 " + ", ".join(changed))
             print("全部文件一致")
             remind_entry(home)
             return
         if args.action == "project":
-            require(not changes(snapshot(home), state), "本机配置不完整或已修改，请先 check 并核对")
+            require(not changed, "本机配置不完整或已修改，请先 check 并核对")
             return project(args.root, url, name=args.skill, readonly=args.read_only,
                            exclude=args.exclude, update=args.update, ref=args.ref)
-    with tempfile.TemporaryDirectory() as temp:
-        repo = clone(Path(temp), "kit", url, args.ref)
-        deploy(home, repo, url, args.replace, args.preview)
+    deploy(home, None, url, args.replace, args.preview, args.ref)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# MyCodexToolKit 1.0
+# MyCodexToolKit 1.0.1
 
 一台运行 Codex 的机器装一次指南。每个项目第一次用到个人 Skill 时，才在自己的 `CodexDir/MyCodexToolKit/` 获取独立副本。普通问答、换项目、开启新对话不检查远端更新。Windows、WSL、Linux、远程服务器如使用不同的主目录，分别安装。
 
@@ -7,7 +7,7 @@
 使用 Git 和 Python 3.10+。下文 `python` 代表本机可用的解释器，Linux 可以换成 `python3`，Windows 可以换成 `py -3`。安装器仅使用标准库。确认来源后，在**工具库以外**的任意可写位置用一条命令安装。将 `REPOSITORY_URL` 替换为本仓库 Code 菜单的 HTTPS 地址，不附带凭据。
 
 ```sh
-python -c "import tempfile,subprocess,sys,pathlib; d=tempfile.TemporaryDirectory(); p=pathlib.Path(d.name)/'kit'; subprocess.run(['git','clone','--depth','1','--branch','v1.0.0','REPOSITORY_URL',str(p)],check=True); subprocess.run([sys.executable,str(p/'scripts/toolkit.py'),'install'],check=True); d.cleanup()"
+python -c "import tempfile,subprocess,sys,pathlib; d=tempfile.TemporaryDirectory(); p=pathlib.Path(d.name)/'kit'; subprocess.run(['git','clone','--depth','1','--branch','v1.0.1','REPOSITORY_URL',str(p)],check=True); subprocess.run([sys.executable,str(p/'scripts/toolkit.py'),'install'],check=True); d.cleanup()"
 ```
 
 如果已有可信的完整检出，在其根目录用 `python scripts/toolkit.py install --preview` 预览，去掉 `--preview` 安装。使用当前检出内容和 origin，四份指南和管理脚本须与 `release.json` 一致。有本地 Git 镜像时可用 `python scripts/toolkit.py install --repo "<镜像绝对路径>"` 从该镜像安装并记录此来源。校验清单用于发现损坏，下载前仍需确认仓库和版本可信。
@@ -26,10 +26,24 @@ python -c "import tempfile,subprocess,sys,pathlib; d=tempfile.TemporaryDirectory
 |---|---|
 | `python T check` | 离线查看版本并逐个读取、核验本机文件 |
 | `python T update --preview` | 临时取回默认分支，显示文件差异状态，不写配置目录 |
-| `python T update --ref v1.0.0` | 从确认的指定版本升级或补回缺失文件。省略版本时使用远端默认分支 |
+| `python T update --ref v1.0.1` | 从确认的指定版本升级或补回缺失文件。省略版本时使用远端默认分支 |
 | `python T restore 备份编号` | 恢复替换前的本机快照。编号见更新输出或 `mycodextoolkit/backups/` |
 
-内容相同不重写文件。遇到修改先停下来，比较自己的版本与发布内容。要保留自定义内容可以先不升级。确认以发布版本替换时在命令后加 `--replace`，原件仍会备份。恢复也会先留存当前文件。恢复到首次接管前可能移除当时尚不存在的管理脚本。脚本本身丢失时从可信检出重新安装。不要手改来源或校验值来消除报错。写入中遇到可捕获的失败会尝试回滚。若断电等导致锁目录残留，先确认没有操作在进行，核对备份和当前文件再处理 `mycodextoolkit/install.lock`。指南更新不会变动项目副本。
+内容相同不重写文件。遇到修改先停下来，比较自己的版本与发布内容。要保留自定义内容可以先不升级。确认以发布版本替换时在命令后加 `--replace`，原件仍会备份。恢复也会先留存当前文件。恢复到首次接管前可能移除当时尚不存在的管理脚本。脚本本身丢失时从可信检出重新安装。不要手改来源或校验值来消除报错。写入中遇到可捕获的失败会尝试回滚，只恢复本次确实写入且之后未改动的内容。指南更新不会变动项目副本。
+
+### 从 1.0.0 升级并核对旧项目
+
+1. 每个运行环境各执行一次 `python T update --ref v1.0.1`，随后用 `python T check` 确认。旧版进程不识别新锁，首次升级应避开仍在执行的旧版写操作。若个人指令固定了首次安装版本，建议同步改成 `v1.0.1`。
+2. 新管理器即可保护以后的项目操作。对已使用旧版并发初始化的项目，从每个项目根运行 `python T project . --read-only`。若确实缺失排除规则，获准后运行 `python T project . --exclude` 补回，保留项目原版本。已被跟踪或暂存时会停止，请先核对父仓库的暂存内容。
+3. 只在需要同步项目内源码时运行 `python T project . --update --ref v1.0.1 --exclude`。项目可分别升级，不用重装或删除已有副本。
+
+### 同时打开多个会话
+
+可以同时初始化同一项目或同一父仓库中的不同子项目。管理器会按项目协调下载和更新，按 Git 公共目录协调排除规则，按配置目录协调全局安装、升级和恢复。排除规则的锁最多等待 30 秒，其他锁最多等待 180 秒。超时会停止该次操作，不抢占锁。进程退出后系统释放锁。保留的空锁文件可供下一次使用，不要手动删除。
+
+Git 项目的锁和下载暂存目录位于 Git 公共目录的 `mycodextoolkit/`，需要和项目位于同一文件系统以便一次移动完成安装。非 Git 项目通过同一系统临时目录协调。Windows 使用 `msvcrt`，Linux 和 WSL 使用 `fcntl`。请在同一运行环境和支持文件锁的本地文件系统中操作同一副本。跨 Windows 与 WSL 同时写入同一挂载目录、网络盘和不遵守本锁的外部编辑器不在互斥保证范围内。
+
+若写入期间遇到断电或强制退出，先运行 `check` 并核对项目状态和备份。新版不会自动清除旧版遗留的 `mycodextoolkit/install.lock` 目录、Git 自身的锁或来历不明的残留文件。
 
 ## 从空白项目开始
 
@@ -38,7 +52,7 @@ python -c "import tempfile,subprocess,sys,pathlib; d=tempfile.TemporaryDirectory
 3. 打开返回的 `skills/index.json`，按描述匹配。用 `python T project . --read-only --skill server-connect` 得到入口，读取后从项目根运行 `python CodexDir/MyCodexToolKit/skills/server-connect/scripts/probe.py`。检查系统、解释器、工具和所在环境，不能仅凭一个环境变量推断已获得计算节点。
 4. 换个新对话说“用个人工具库检查此环境的 GPU 可见性，不分配资源”。确认同一项目后只读复用，选择 `gpu-check`。重开会话不需要重新复制。若未下载且只准读取，说明缺失，按现有能力只读排查。
 
-可在首次获取时加 `--ref v1.0.0` 固定版本。只有明确要求更新该项目时才用 `python T project . --update` 或加 `--ref <新标签>`。仅允许快进，分叉、本地修改、错误来源会中止，保留原工作。确认独立的子项目须从子项目根重新运行。不要对工具库使用 `git add -f`，也不要共用工作树或跨项目链接。项目副本中的 `guides/` 只随仓库分发。
+可在首次获取时加 `--ref v1.0.1` 固定版本。只有明确要求更新该项目时才用 `python T project . --update` 或加 `--ref <新标签>`。仅允许快进，分叉、本地修改、错误来源会中止，保留原工作。确认独立的子项目须从子项目根重新运行。不要对工具库使用 `git add -f`，也不要共用工作树或跨项目链接。项目副本中的 `guides/` 只随仓库分发。
 
 **后来才启用 Git 的项目**在 `git init` 后、第一次 `git add` 前，先获准执行 `python T project . --exclude`。否则父项目可能会记录嵌套仓库的提交指针。已经暂存时管理脚本会停止，请先核对暂存区。
 

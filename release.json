@@ -3,8 +3,8 @@
     "guides/experiment.md": "1cea4228fe749804ad2d34749bf937d4289b1c7f3f213e5c81a60c13ca5d25c5",
     "guides/knowledge.md": "feeb141be4da75b6bf5fe8c280071fe50f59078346ffe412da7ac1fecadf2aa6",
     "guides/project.md": "b859c51b5d5e151c2a6d7df36aa9c152999db4776f53258aafd4b57f1790d2e4",
-    "guides/skills.md": "0bb252e9a7a224ae6eb01bda89bc2f7862dbb6c884a56cbff4448be720eb97db",
-    "mycodextoolkit/toolkit.py": "125d2719b5642ca6b9bebe5bcd58343e68a7790f5cc456e4c699a792713c0218"
+    "guides/skills.md": "e8ce48634815b4b18def5cf84176e66e0dbe66d502756cc696fe0a7c30a6b210",
+    "mycodextoolkit/toolkit.py": "a78379fb5e34da7cd27a4a24ca1443b02b1f5bf7192d8d9a94f3fb12e577b5b2"
   },
-  "version": "1.0.0"
+  "version": "1.0.1"
 }

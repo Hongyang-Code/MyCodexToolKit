@@ -121,14 +121,138 @@ class Installation(unittest.TestCase):
         self.release("v2")
         writer = kit.write
 
-        def denied(path, data):
+        def denied(path, data, **kwargs):
             if path == self.home / kit.GUIDES[1] and data == b"new":
                 raise PermissionError("simulated")
-            writer(path, data)
+            writer(path, data, **kwargs)
 
         with patch.object(kit, "write", denied), self.assertRaises(PermissionError):
             kit.deploy(self.home, self.origin, self.url)
         self.assertEqual(kit.snapshot(self.home), before)
+
+    def test_rollback_preserves_intervening_edits(self):
+        self.install()
+        before = kit.snapshot(self.home)
+        first, second, third = kit.GUIDES[:3]
+        new = dict(before, **{name: b"new" for name in (first, second, third)})
+        writer = kit.write
+
+        def edit_during_install(path, value, **kwargs):
+            if path == self.home / third:
+                (self.home / first).write_bytes(b"edited after replacement")
+                path.write_bytes(b"edited before replacement")
+            writer(path, value, **kwargs)
+
+        with patch.object(kit, "write", edit_during_install), self.assertRaisesRegex(ValueError, "变化"):
+            kit.apply(self.home, before, new)
+        self.assertEqual((self.home / first).read_bytes(), b"edited after replacement")
+        self.assertEqual((self.home / second).read_bytes(), before[second])
+        self.assertEqual((self.home / third).read_bytes(), b"edited before replacement")
+
+    def test_exclude_failure_does_not_undo_other_rules(self):
+        parent = self.base / "parent"
+        one, two = parent / "one", parent / "two"
+        one.mkdir(parents=True)
+        two.mkdir()
+        kit.git(parent, "init")
+        path = parent / ".git/info/exclude"
+        path.write_bytes(b"# mine\r\n")
+        kit.protect(one, True)
+        before = path.read_bytes()
+        self.assertTrue(before.endswith(b"/one/CodexDir/MyCodexToolKit/\r\n"))
+        with patch.object(kit, "check_ignore", side_effect=[False, False]), \
+                self.assertRaisesRegex(ValueError, "未生效"):
+            kit.protect(two, True)
+        self.assertEqual(path.read_bytes(), before)
+
+        writer = kit.write
+
+        def failed_after_replace(p, data, **kwargs):
+            writer(p, data, **kwargs)
+            if data != before:
+                raise OSError("simulated verification error")
+
+        with patch.object(kit, "write", failed_after_replace), self.assertRaises(OSError):
+            kit.protect(two, True)
+        self.assertEqual(path.read_bytes(), before)
+
+        def edit_before_verification(repo, rel):
+            if path.read_bytes() != before:
+                path.write_bytes(before + b"/external-edit\n")
+                raise OSError("simulated concurrent edit")
+            return False
+
+        with patch.object(kit, "check_ignore", edit_before_verification), self.assertRaises(OSError):
+            kit.protect(two, True)
+        self.assertEqual(path.read_bytes(), before + b"/external-edit\n")
+        kit.protect(two, True)
+        self.assertTrue(path.read_bytes().startswith(before + b"/external-edit\n"))
+
+    def test_exclude_conflict_no_duplicate_or_clone(self):
+        root = self.base / "project"
+        root.mkdir()
+        kit.git(root, "init")
+        path = root / ".git/info/exclude"
+        rule = b"/CodexDir/MyCodexToolKit/\n"
+        path.write_bytes(rule)
+        (root / ".gitignore").write_bytes(b"!" + rule)
+        with self.assertRaisesRegex(ValueError, "未生效"):
+            kit.project(root, self.url, exclude=True)
+        self.assertEqual(path.read_bytes(), rule)
+        self.assertFalse((root / "CodexDir").exists())
+
+    def test_concurrent_identical_edit_is_not_rolled_back(self):
+        root = self.base / "project"
+        root.mkdir()
+        kit.git(root, "init")
+        path = root / ".git/info/exclude"
+        path.write_bytes(b"# original\n")
+        writer = kit.write
+
+        def other_writer_first(p, data, **kwargs):
+            p.write_bytes(data)
+            writer(p, data, **kwargs)
+
+        with patch.object(kit, "write", other_writer_first), self.assertRaisesRegex(ValueError, "变化"):
+            kit.protect(root, True)
+        self.assertEqual(path.read_bytes(), b"# original\n/CodexDir/MyCodexToolKit/\n")
+
+    def test_user_removes_exclusion_during_download(self):
+        root = self.base / "project"
+        root.mkdir()
+        kit.git(root, "init")
+        path = root / ".git/info/exclude"
+        clone = kit.clone
+
+        def changed(*args):
+            repo = clone(*args)
+            path.write_bytes(b"# changed during clone")
+            return repo
+
+        with patch.object(kit, "clone", changed), self.assertRaisesRegex(ValueError, "排除"):
+            kit.project(root, self.url, exclude=True)
+        self.assertFalse((root / kit.PROJECT).exists())
+        self.assertEqual(path.read_bytes(), b"# changed during clone")
+
+    def test_failed_clone_in_git_metadata_is_not_staged(self):
+        root, meta = self.base / "project", self.base / "metadata"
+        root.mkdir()
+        kit.git(root, "init", "--separate-git-dir", str(meta))
+
+        def fail(directory, *args):
+            self.assertIn(meta, directory.parents)
+            (directory / "leftover").write_bytes(b"partial")
+            kit.git(root, "add", ".")
+            self.assertEqual(kit.git(root, "ls-files"), "")
+            raise OSError("simulated interrupted download")
+
+        with patch.object(kit, "clone", fail), self.assertRaises(OSError):
+            kit.project(root, self.url, exclude=True)
+        self.assertFalse((root / kit.PROJECT).exists())
+        self.assertTrue((meta / "mycodextoolkit/exclude.lock").is_file())
+        kit.project(root, self.url, exclude=True)
+        kit.git(root, "add", ".")
+        self.assertEqual(kit.git(root, "ls-files"), "")
 
     def test_network_disabled_and_precise_origin(self):
         self.install()
