@@ -5,8 +5,8 @@
     "guides/knowledge.md": "feeb141be4da75b6bf5fe8c280071fe50f59078346ffe412da7ac1fecadf2aa6",
     "guides/project.md": "7970b2329de7d34950fe2d297e0a367166cc58131d5791d3c7a262e756439954",
     "guides/skills.md": "7623508f9937788844b20894ae5348fd32108c300c0ef6b2afe4fa659b4d26b5",
-    "mycodextoolkit/session_hook.py": "ac4c0a0b676dfd59057e893046be8d8851827a05ec2904daecc4b5080d201d00",
-    "mycodextoolkit/toolkit.py": "c7620bf52e1367ded25b99223aee3450ea4f4be5c0a225d5c56361e91de2e02e"
+    "mycodextoolkit/session_hook.py": "8176060937649ed79373b52e09e959a7d19796cd1f4961af9afcd7753bd42a5d",
+    "mycodextoolkit/toolkit.py": "11a36cc91ade0f8935f5a52835ea7400116e5952852d5bec12f04934e9a7f03c"
   },
   "version": "1.1.0"
 }

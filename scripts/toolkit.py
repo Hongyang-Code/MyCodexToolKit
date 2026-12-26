@@ -800,6 +800,10 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Redirected pipes can default to a legacy code page on Windows.
+    for stream in (sys.stdout, sys.stderr):
+        if not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         main()
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:

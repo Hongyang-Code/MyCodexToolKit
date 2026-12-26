@@ -97,8 +97,20 @@ class SessionHook(unittest.TestCase):
         if os.name != "nt":
             self.assertIn("未见", self.run_event(shell=True))
         for action in ("status", "disable", "disable"):
-            subprocess.run([sys.executable, "-IB", self.script, action], cwd=self.project,
-                           check=True, timeout=5, capture_output=True)
+            result = subprocess.run([sys.executable, "-IB", self.script, action], cwd=self.project,
+                                    timeout=5, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+        self.assertFalse(self.path.exists())
+
+    def test_redirected_non_utf8_output_does_not_fail_after_registration(self):
+        # Reproduce redirected Windows pipes without changing this test process.
+        code = ("import runpy, sys; sys.stdout.reconfigure(encoding='cp1252'); "
+                "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+        for action in ("enable", "status", "disable"):
+            result = subprocess.run([sys.executable, "-IB", "-c", code, str(self.script), action],
+                                    cwd=self.project, timeout=10, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+            self.assertIn("注册", result.stdout.decode("utf-8"))
         self.assertFalse(self.path.exists())
 
     def test_preserve_other_handlers_and_back_up(self):
@@ -119,8 +131,9 @@ class SessionHook(unittest.TestCase):
 
     def test_concurrent_registration_and_uninstall(self):
         def enable(_):
-            subprocess.run([sys.executable, "-IB", self.script, "enable"], cwd=self.project,
-                           check=True, timeout=15, capture_output=True)
+            result = subprocess.run([sys.executable, "-IB", self.script, "enable"], cwd=self.project,
+                                    timeout=15, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
 
         with ThreadPoolExecutor(max_workers=3) as pool:
             list(pool.map(enable, range(3)))
