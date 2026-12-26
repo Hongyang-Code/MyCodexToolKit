@@ -51,6 +51,7 @@ class PrivacyScan(unittest.TestCase):
     def test_private_material_is_not_echoed(self):
         marker = "synth" + "etic-value"
         sample = {
+            "library-reference": "lib" + "file_" + marker,
             "private-key": "-----BEGIN " + "OPENSSH PRIVATE KEY-----",
             "credential-field": '"api_key": "' + marker + '"',
             "authorization": "Bearer " + marker,
@@ -131,10 +132,11 @@ class PrivacyScan(unittest.TestCase):
         shutil.copyfile(SCAN, local_scan)
         self.run_cmd("git", "config", "--local", "core.hooksPath", ".githooks")
         self.run_cmd("git", "add", ".")
-        self.run_cmd("git", "hook", "run", "pre-commit")
+        commit = ("git", "-c", "user.name=Test", "-c", "user.email=test.invalid", "commit", "-m", "fixture")
+        self.run_cmd(*commit)
         (self.work / ".env").touch()
         self.run_cmd("git", "add", ".env")
-        self.assertIn("private-path", self.run_cmd("git", "hook", "run", "pre-commit", code=1))
+        self.assertIn("private-path", self.run_cmd(*commit, code=1))
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+import difflib
 import errno
 import hashlib
 import json
@@ -24,8 +25,17 @@ GUIDES = tuple(f"guides/{n}.md" for n in ("project", "experiment", "knowledge", 
 MANAGER = "mycodextoolkit/toolkit.py"
 STATE = "mycodextoolkit/state.json"
 PROJECT = "CodexDir/MyCodexToolKit"
-VERSION = "1.0.1"
-FILES = (*GUIDES, MANAGER)
+VERSION = "1.1.0"
+AGENTS = "AGENTS.md"
+HOOK = "mycodextoolkit/session_hook.py"
+LEGACY = (*GUIDES, MANAGER)
+SOURCES = {**{n: n for n in GUIDES}, HOOK: "scripts/session_hook.py",
+           AGENTS: "templates/AGENTS.md", MANAGER: "scripts/toolkit.py"}
+FILES = tuple(SOURCES)
+PENDING = "mycodextoolkit/pending.json"
+TAG = re.compile(r"\d{8}T\d{12}Z")
+SEPARATOR = b"\n\n<!-- MyCodexToolKit: managed instructions -->\n"
+LANGUAGE = "Always respond in Chinese-simplified"
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 
@@ -37,7 +47,18 @@ def require(condition, reason):
 def config_home():
     path = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
     require(path.is_absolute() and path.parent != path, "请使用绝对路径设置 CODEX_HOME，不能使用磁盘根目录")
+    # Check the selected directory before resolving any links.
+    require(".." not in path.parts, "配置目录请使用规范绝对路径")
+    safe(Path(path.anchor), path.relative_to(path.anchor))
     return path.resolve()
+
+
+def parse(data):
+    def unique(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs), "JSON 字段重复，保留配置")
+        return result
+    return json.loads(data, object_pairs_hook=unique)
 
 
 def encoded(data):
@@ -63,9 +84,11 @@ def safe(root, rel):
 
 
 def read(path):
-    if not path.exists():
+    try:
+        info = path.stat()
+    except FileNotFoundError:
         return None
-    require(path.is_file(), f"{path.name} 不是普通文件")
+    require(stat.S_ISREG(info.st_mode), f"{path.name} 不是普通文件")
     return path.read_bytes()
 
 
@@ -142,21 +165,27 @@ def check_source(repo, url):
 
 
 def clone(parent, name, url, ref=None):
-    args = ["clone", "--quiet", "--no-local"]
+    require(source_url(git(parent, "ls-remote", "--get-url", url)) == url, "Git 地址重写，请核对来源")
+    args = ["clone", "--quiet", "--no-local", "--no-recurse-submodules"]
     if ref:
         require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*", ref), "版本名无效")
         args.extend(["--branch", ref])
     git(parent, *args, "--", url, name)
     repo = parent / name
     check_source(repo, url)
+    if ref and re.fullmatch(r"v\d+\.\d+\.\d+", ref):
+        require(head(repo) == git(repo, "rev-parse", "--verify", f"refs/tags/{ref}" + "^{commit}"),
+                "分支与发布标签不一致")
     return repo
 
 
 def manifest(repo):
     data = {}
     for name in FILES:
-        path = "scripts/toolkit.py" if name == MANAGER else name
-        raw = safe(repo, path).read_bytes()
+        path = SOURCES[name]
+        source = safe(repo, path)
+        require(source.is_file(), f"缺少 {path}，不能生成或安装完整发布包")
+        raw = source.read_bytes()
         require(raw.decode("utf-8").strip(), f"{path} 为空")
         data[name] = raw
     return data
@@ -167,9 +196,13 @@ def hashes(data):
 
 
 def distribution(repo):
-    info = json.loads(safe(repo, "release.json").read_bytes())
+    info = parse(safe(repo, "release.json").read_bytes())
+    require(isinstance(info, dict) and isinstance(info.get("version"), str) and info["version"], "发布版本无效")
     files = manifest(repo)
     require(info["sha256"] == hashes(files), "发布文件损坏或有本地修改，请核对 release.json")
+    if re.fullmatch(r"\d+\.\d+\.\d+", info["version"]):
+        require(f'VERSION = "{info["version"]}"'.encode() in files[MANAGER].splitlines(),
+                "清单与管理脚本版本不一致")
     return files, info["version"]
 
 
@@ -238,11 +271,30 @@ def installed(home):
     raw = read(safe(home, STATE))
     if raw is None:
         return None
-    state = json.loads(raw)
-    require(isinstance(state, dict) and set(state["sha256"]) == set(FILES)
-            and state["repo"] == source_url(state["repo"])
-            and isinstance(state["version"], str), "配置损坏，停止写入")
+    state = parse(raw)
+    require(isinstance(state, dict) and isinstance(state.get("sha256"), dict)
+            and isinstance(state.get("repo"), str) and state["repo"] == source_url(state["repo"])
+            and isinstance(state.get("version"), str) and state["version"]
+            and all(isinstance(h, str) and re.fullmatch("[a-f0-9]{64}", h)
+                    for h in state["sha256"].values()), "配置损坏，停止写入")
+    keys = set(state["sha256"])
+    if keys == set(LEGACY):
+        require(state["version"] in ("1.0.0", "1.0.1"), "无法识别的旧版清单")
+    else:
+        require(keys == set(FILES) and "baseline" in state and
+                (state["baseline"] is None or TAG.fullmatch(str(state["baseline"]))),
+                "配置缺项或版本未知，保留现有文件")
+        require(state.keys() <= {"repo", "version", "sha256", "baseline", "appended", "record_sha256"}
+                and type(state.get("appended", False)) is bool
+                and state.get("record_sha256") == record_hash(state), "安装记录损坏，保留本地配置")
+        if state.get("appended"):
+            prefix = original_files(home, state)[AGENTS]
+            require(prefix and SEPARATOR not in prefix, "缺少合并前的原始指令，请核对备份")
     return state
+
+
+def record_hash(state):
+    return digest(encoded({k: v for k, v in state.items() if k != "record_sha256"}))
 
 
 def snapshot(home):
@@ -250,28 +302,85 @@ def snapshot(home):
 
 
 def changes(current, state):
-    return [name for name in FILES if current[name] is None or
-            digest(current[name]) != state["sha256"][name]]
+    return [name for name, expected in state["sha256"].items()
+            if current[name] is None or digest(current[name]) != expected]
 
 
-def backup(home, before):
-    tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+def backup(home, before, tag):
     target = safe(home, f"mycodextoolkit/backups/{tag}")
     target.mkdir(parents=True, mode=0o700)
     present = {name: data for name, data in before.items() if data is not None}
     for name, data in present.items():
-        write(target / name, data)
-    write(target / "hashes.json", encoded(hashes(present)))
+        write(safe(target, name), data, expected=None)
+    write(target / "hashes.json", encoded(hashes(present)), expected=None)
+    write(target / "layout.json", encoded(list(before)), expected=None)
+    require(saved_snapshot(home, tag) == before, "备份回读失败")
     print("已保存原文件", tag)
 
 
-def apply(home, before, after):
+def saved_snapshot(home, tag):
+    require(isinstance(tag, str) and TAG.fullmatch(tag), "备份编号无效")
+    base = safe(home, f"mycodextoolkit/backups/{tag}")
+    info = parse(safe(base, "hashes.json").read_bytes())
+    saved = snapshot(base)
+    present = {key: value for key, value in saved.items() if value is not None}
+    require(info and info == hashes(present), "备份校验失败")
+    layout = read(safe(base, "layout.json"))
+    if layout is None:
+        # Backups produced by 1.0.x did not own AGENTS.md or the optional hook.
+        require(set(info) <= set((*LEGACY, STATE)), "备份缺少清单")
+        return {k: saved[k] for k in (*LEGACY, STATE)}
+    require(parse(layout) == list(saved), "备份清单不匹配")
+    return saved
+
+
+def next_tag():
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+
+
+def fingerprints(files):
+    return {k: None if v is None else digest(v) for k, v in files.items()}
+
+
+def require_idle(home):
+    require(read(safe(home, PENDING)) is None, "发现中断的操作，请先用 recover 核验并回滚")
+
+
+def recover(home):
+    with home_lock(home):
+        path = safe(home, PENDING)
+        raw = read(path)
+        require(raw is not None, "没有待恢复的操作")
+        log = parse(raw)
+        current = snapshot(home)
+        tag = log["backup"]
+        saved = saved_snapshot(home, tag) if tag is not None else dict.fromkeys(current)
+        require(fingerprints(saved) == log["before"] and set(saved) == set(current), "恢复清单损坏")
+        now = fingerprints(current)
+        if now != log["after"]:
+            for name in now:
+                require(now[name] in (log["before"][name], log["after"][name]),
+                        f"{name} 又有编辑，停止自动恢复")
+            for name in reversed(current):
+                write(safe(home, name), saved[name], expected=current[name])
+            require(snapshot(home) == saved, "回滚未完成，保留恢复记录")
+        write(path, None, expected=raw)
+        print("已核验并结束中断操作，请重新检查安装状态")
+
+
+def apply(home, before, after, tag=None):
+    require_idle(home)
     if before == after:
         print("内容一致，未改动")
         return
+    require(set(before) == set(after), "文件范围变化，停止操作")
     if any(value is not None for value in before.values()):
-        backup(home, before)
+        tag = tag or next_tag()
+        backup(home, before, tag)
     require(snapshot(home) == before, "操作期间本地内容变化，已停止")
+    path = safe(home, PENDING)
+    journal = encoded({"backup": tag, "before": fingerprints(before), "after": fingerprints(after)})
+    write(path, journal, expected=None)
     written = []
     try:
         for rel, value in after.items():
@@ -281,68 +390,173 @@ def apply(home, before, after):
     except BaseException:
         for target in reversed(written):
             rel = target.relative_to(home).as_posix()
-            path = safe(home, rel)
-            if read(path) == after[rel]:
-                write(path, before[rel], expected=after[rel])
+            if read(safe(home, rel)) == after[rel]:
+                write(target, before[rel], expected=after[rel])
+        if snapshot(home) == before:
+            write(path, None, expected=journal)
         raise
+    write(path, None, expected=journal)
 
 
 def home_lock(home, readonly=False):
-    # Older managers use install.lock as a directory. Leave that name available for restore.
-    require(not os.path.lexists(home / "mycodextoolkit/install.lock"),
+    require(not os.path.lexists(safe(home, "mycodextoolkit/install.lock")),
             "发现旧版安装锁目录，请先核对旧操作和备份")
     return locked(safe(home, "mycodextoolkit/config.lock"), readonly=readonly)
 
 
-def deploy(home, repo, url, replace=False, preview=False, ref=None):
+def shadowed(home):
+    return bool((read(safe(home, "AGENTS.override.md")) or b"").decode("utf-8-sig").strip())
+
+
+def describe_diff(name, old, new):
+    # Report exact changed ranges, never private lines from a user's configuration.
+    lines = difflib.SequenceMatcher(None, old.splitlines(), new.splitlines(), autojunk=False)
+    for op, a, b, x, y in lines.get_opcodes():
+        if op != "equal":
+            print(f"{name} {op} 本地第 {a+1} 行起 {b-a} 行，发布版第 {x+1} 行起 {y-x} 行")
+
+
+def original_files(home, state):
+    original = dict.fromkeys((*FILES, STATE))
+    if state.get("baseline"):
+        original.update(saved_snapshot(home, state["baseline"]))
+        if original[STATE] is not None:
+            # A migration removes the old managed files, not the user's prior rules.
+            previous = parse(original[STATE])
+            require(set(previous["sha256"]) == set(LEGACY), "初始备份不是旧版安装")
+            for key, h in previous["sha256"].items():
+                if original[key] is not None and digest(original[key]) == h:
+                    original[key] = None
+            original[STATE] = None
+    return original
+
+
+def plan(home, before, state, files, append_agents=False):
+    owned = state["sha256"] if state else {}
+    template = files[AGENTS]
+    require(SEPARATOR not in template, "模板中不应包含本地合并标记")
+    if state and state.get("appended"):
+        prefix = original_files(home, state)[AGENTS]
+        require(prefix and SEPARATOR not in prefix, "缺少合并前的原始指令，请核对备份")
+        files[AGENTS] = prefix + SEPARATOR + template
+    conflicts = []
+    for name, data in files.items():
+        old = before[name]
+        if old is None or old == data or digest(old) == owned.get(name):
+            continue
+        if name == AGENTS and name not in owned:
+            local = old.decode("utf-8-sig").strip()
+            if (not local or local == template.decode("utf-8-sig").strip()
+                    or (local.rstrip(".").casefold() == LANGUAGE.casefold()
+                        and re.search(r"简体中文|中文简体|Chinese[- ]simplified|Simplified Chinese",
+                                      template.decode(), re.I))):
+                continue
+            if append_agents:
+                require(SEPARATOR not in old and template.strip() not in old,
+                        "发现已有指令块，不重复追加")
+                files[name] = old + SEPARATOR + template
+                continue
+        conflicts.append(name)
+        describe_diff(name, old, data)
+    return conflicts
+
+
+def deploy(home, repo, url, replace=False, preview=False, ref=None, *, append_agents=False, repair=False):
     with home_lock(home, preview):
+        require_idle(home)
         state = installed(home)
-        if state and not preview:
-            require(url == state["repo"], "已配置其他来源，不自动切换")
-        # Serialize download as well: a slow earlier update must not commit a stale snapshot.
+        if state:
+            # GitHub accepts both HTTPS forms. Preserve the old spelling for project remotes.
+            previous = state["repo"]
+            require(previous == url or (url.startswith("https://github.com/") and
+                    previous.removesuffix(".git") == url.removesuffix(".git")),
+                    "已配置其他来源，不自动切换")
+            url = previous
+        blocked = shadowed(home)
+        if blocked:
+            print("AGENTS.override.md 遮蔽全局指令，请先在本机核对并处理，保留该文件")
+            require(preview, "检测到覆盖规则，保留本地配置")
+        if repair:
+            require(state and AGENTS in state["sha256"], "旧安装请使用新版本的一键命令迁移")
+            ref = "v" + state["version"].removeprefix("v")
         if repo is None:
             with tempfile.TemporaryDirectory() as temp:
                 files, version = distribution(clone(Path(temp), "kit", url, ref))
         else:
             files, version = distribution(repo)
+        if ref and re.fullmatch(r"v\d+\.\d+\.\d+", ref):
+            require(ref == "v" + version, "发布标签与版本不一致")
         before = snapshot(home)
+        conflicts = plan(home, before, state, files, append_agents)
+        if repair:
+            require(version == state["version"] and hashes(files) == state["sha256"],
+                    "修复来源与安装记录不同，已停止")
         if preview:
-            print("目标", home, "版本", version, "来源冲突", bool(state and state["repo"] != url))
+            print("目标", home, "版本", version)
             for name, data in files.items():
                 print(name, "新增" if before[name] is None else "一致" if before[name] == data
-                      else "可更新" if state and digest(before[name]) == state["sha256"][name] else "本地冲突")
+                      else "本地冲突" if name in conflicts else "可更新")
             return
-        conflicts = [key for key in FILES if before[key] not in (None, files[key]) and
-                     (not state or digest(before[key]) != state["sha256"][key])]
-        require(replace or not conflicts,
-                f"保留本地改动，未安装。请先比较 {', '.join(conflicts)}，同意备份并替换才用 --replace")
-        files[STATE] = encoded({"repo": url, "version": version, "sha256": hashes(files)})
-        apply(home, before, files)
-    print(f"指南 {version} 校验通过，位置 {home / 'guides'}")
-    remind_entry(home)
+        require(not conflicts or (replace and AGENTS not in conflicts),
+                f"保留本地改动，未安装。先比较 {', '.join(conflicts)}。"
+                "请本机核对差异并手工合并。仅首次接管且确认规则兼容时可用 --append-agents 保留原文再追加。"
+                "其他文件确认备份替换才用 --replace")
+        tag = next_tag() if any(v is not None for v in before.values()) else None
+        baseline = state["baseline"] if state and "baseline" in state else tag
+        record = {"repo": url, "version": version, "sha256": hashes(files), "baseline": baseline}
+        if SEPARATOR in files[AGENTS]:
+            record["appended"] = True
+        record["record_sha256"] = record_hash(record)
+        files[STATE] = encoded(record)
+        apply(home, before, files, tag)
+    print(f"全局配置 {version} 校验通过，位置 {home}。请开启新会话，已有项目副本未改动。")
 
 
-def remind_entry(home):
-    if (home / "AGENTS.override.md").is_file() and (home / "AGENTS.override.md").stat().st_size:
-        print("发现 AGENTS.override.md，请核对其中是否包含指南入口")
-    elif not (home / "AGENTS.md").is_file():
-        print("缺少全局 AGENTS.md，请按 README 启用指南入口")
-    else:
-        print("全局 AGENTS.md 保持原样，请核对是否已按 README 设置四份指南的入口")
+def require_hook_disabled(home):
+    settings = read(safe(home, "hooks.json")) or b""
+    require(b"--mycodextoolkit-session-start" not in settings
+            and b"mycodextoolkit/session_hook.py" not in settings.replace(b"\\\\", b"/"),
+            "请先用 session_hook.py disable 停用钩子，并核对自定义 hooks.json")
+
+
+def uninstall(home, preview):
+    with home_lock(home, preview):
+        require_idle(home)
+        state = installed(home)
+        require(state and AGENTS in state["sha256"], "需要完整的安装记录")
+        require_hook_disabled(home)
+        before = snapshot(home)
+        modified = [name for name in changes(before, state) if before[name] is not None]
+        require(not modified, f"保留已编辑文件 {', '.join(modified)}，请先手工核对")
+        after = original_files(home, state)
+        if preview:
+            for key in after:
+                if before[key] != after[key]:
+                    print("移除" if after[key] is None else "还原", key)
+            return
+        apply(home, before, after)
+        print("已卸载，保留历史备份、锁和所有项目副本")
 
 
 def restore(home, tag, replace):
-    require(re.fullmatch(r"\d{8}T\d{12}Z", tag), "备份编号无效")
     with home_lock(home):
-        base = safe(home, f"mycodextoolkit/backups/{tag}")
-        info = json.loads(safe(base, "hashes.json").read_bytes())
-        saved = snapshot(base)
-        present = {key: value for key, value in saved.items() if value is not None}
-        require(info and info == hashes(present), "备份校验失败")
+        require_idle(home)
+        saved = saved_snapshot(home, tag)
         current = snapshot(home)
         if not replace:
             state = installed(home)
             require(state and not changes(current, state), "当前文件存在变化，请检查后用 --replace 备份并恢复")
+            for key in (AGENTS, HOOK):
+                if key not in state["sha256"] and key in saved and current[key] not in (None, saved[key]):
+                    raise ValueError(f"{key} 为非托管内容，请先核对并明确是否用 --replace 备份恢复")
+        # Old snapshots do not cover files introduced later. Restore those from
+        # the baseline instead of deleting untracked instructions.
+        if AGENTS not in saved:
+            state = installed(home)
+            prior = original_files(home, state) if state and AGENTS in state["sha256"] else current
+            saved = {**prior, **saved}
+        if current[HOOK] != saved[HOOK]:
+            require_hook_disabled(home)
         apply(home, current, saved)
         print("已恢复备份", tag)
 
@@ -356,7 +570,7 @@ def parent_git(root):
 
 
 def common_dir(parent):
-    common = Path(git(parent, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    common = parent / git(parent, "rev-parse", "--git-common-dir")
     require(common.is_dir() and common == common.resolve(), "Git 公共目录位置异常")
     return common
 
@@ -368,7 +582,7 @@ def protect(root, allow_write):
     rel = (root / PROJECT).relative_to(parent).as_posix()
     common = common_dir(parent)
     with locked(safe(common, "mycodextoolkit/exclude.lock"), timeout=30, readonly=not allow_write):
-        path = Path(git(parent, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+        path = parent / git(parent, "rev-parse", "--git-path", "info/exclude")
         require(path == safe(common, "info/exclude"), "Git 排除文件位置异常")
         require(not git(parent, "ls-files", "--", rel), "父仓库已经跟踪工具库，保留暂存区并停止")
         original = read(path)
@@ -490,7 +704,14 @@ def main(argv=None):
         cmd.add_argument("--ref", help="Git 分支或标签")
         cmd.add_argument("--preview", action="store_true")
         cmd.add_argument("--replace", action="store_true", help="已确认备份并替换本地修改")
+    install.add_argument("--append-agents", action="store_true", help="确认与原文兼容后，在现有个人指令下追加完整模板")
     modes.add_parser("check", help="离线核验已安装版本")
+    modes.add_parser("status", help="离线查看安装、缺失项和备份")
+    modes.add_parser("recover", help="核验中断记录并回滚未完成的写入")
+    repair = modes.add_parser("repair", help="仅从已安装版本补回缺失文件")
+    repair.add_argument("--preview", action="store_true")
+    remove = modes.add_parser("uninstall", help="还原原有规则，移除未修改的托管内容")
+    remove.add_argument("--preview", action="store_true")
     rollback = modes.add_parser("restore", help="恢复指定本机备份")
     rollback.add_argument("tag")
     rollback.add_argument("--replace", action="store_true")
@@ -518,13 +739,34 @@ def main(argv=None):
             print("索引和发布文件一致")
         return
     home = config_home()
+    if args.action == "recover":
+        return recover(home)
+    if args.action == "uninstall":
+        return uninstall(home, args.preview)
     if args.action == "restore":
         return restore(home, args.tag, args.replace)
     with home_lock(home, readonly=True):
+        require_idle(home)
         state = installed(home)
+        if args.action == "status":
+            print("配置目录", home, "版本", state["version"] if state else "未安装")
+            if state:
+                for name in changes(snapshot(home), state):
+                    print("缺失或有本地改动", name)
+                if AGENTS not in state["sha256"]:
+                    print("旧版清单，请用新版本一键命令迁移")
+            backups = safe(home, "mycodextoolkit/backups")
+            if backups.is_dir():
+                print("可用备份", *(p.name for p in sorted(backups.iterdir()) if TAG.fullmatch(p.name)))
+            if shadowed(home):
+                print("AGENTS.override.md 遮蔽全局指令")
+            return
         if args.action in ("check", "project"):
             require(state, "没有安装记录，请先按 README 安装")
             changed = changes(snapshot(home), state)
+    if args.action == "repair":
+        require(state, "没有安装记录，请重新使用一键命令")
+        return deploy(home, None, state["repo"], preview=args.preview, repair=True)
     if args.action == "install":
         if args.repo:
             url = source_url(args.repo)
@@ -532,21 +774,23 @@ def main(argv=None):
             url = source_url(git(ROOT, "remote", "get-url", "origin"))
             check_source(ROOT, url)
             if not args.ref:
-                return deploy(home, ROOT, url, args.replace, args.preview)
+                return deploy(home, ROOT, url, args.replace, args.preview, append_agents=args.append_agents)
     else:
         require(state, "没有安装记录，请先按 README 安装")
         url = state["repo"]
         if args.action == "check":
             print("本机版本", state["version"], home, "备份", safe(home, "mycodextoolkit/backups"))
             require(not changed, "缺失或已修改 " + ", ".join(changed))
+            require(AGENTS in state["sha256"], "旧版清单，请用新版本一键命令迁移")
+            require(not shadowed(home), "AGENTS.override.md 遮蔽全局指令，未启用")
             print("全部文件一致")
-            remind_entry(home)
             return
         if args.action == "project":
             require(not changed, "本机配置不完整或已修改，请先 check 并核对")
             return project(args.root, url, name=args.skill, readonly=args.read_only,
                            exclude=args.exclude, update=args.update, ref=args.ref)
-    deploy(home, None, url, args.replace, args.preview, args.ref)
+    deploy(home, None, url, args.replace, args.preview, args.ref,
+           append_agents=getattr(args, "append_agents", False))
 
 
 if __name__ == "__main__":

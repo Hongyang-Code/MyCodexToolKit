@@ -29,10 +29,12 @@ class ParallelProjects(unittest.TestCase):
         cls.addClassCleanup(sandbox.stop)
 
         source = cls.base / "source"
-        for name in (*kit.GUIDES, "scripts/toolkit.py", "skills/server-connect/SKILL.md"):
+        for name in (*(v for k, v in kit.SOURCES.items() if k != kit.AGENTS), "skills/server-connect/SKILL.md"):
             (source / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(kit.ROOT / name, source / name)
-        kit.git(source, "init", "-b", "main")
+        kit.write(source / kit.SOURCES[kit.AGENTS], b"# Test fixture only\n" + kit.LANGUAGE.encode())
+        kit.git(source, "init")
+        kit.git(source, "symbolic-ref", "HEAD", "refs/heads/main")
         kit.write(source / "skills/index.json", kit.skill_index(source))
         kit.write(source / "release.json", kit.encoded({
             "version": "v1", "sha256": kit.hashes(kit.manifest(source))}))

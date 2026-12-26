@@ -27,12 +27,14 @@ class Installation(unittest.TestCase):
                            GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="file"))
         env.start()
         self.addCleanup(env.stop)
-        kit.git(self.origin, "init", "-b", "main")
-        for filename in (*kit.GUIDES, "scripts/toolkit.py", "skills/server-connect/SKILL.md",
+        kit.git(self.origin, "init")
+        kit.git(self.origin, "symbolic-ref", "HEAD", "refs/heads/main")
+        for filename in (*(v for k, v in kit.SOURCES.items() if k != kit.AGENTS), "skills/server-connect/SKILL.md",
                          "skills/server-connect/scripts/probe.py"):
             src = kit.ROOT / filename
             (self.origin / filename).parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(src, self.origin / filename)
+        kit.write(self.origin / kit.SOURCES[kit.AGENTS], b"# Test fixture only\n" + kit.LANGUAGE.encode())
         self.release("v1")
 
     def release(self, version):
@@ -82,12 +84,18 @@ class Installation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "保留本地"):
             self.install()
         self.assertEqual(target.read_bytes(), b"custom")
-        self.install("--replace")
+        with self.assertRaisesRegex(ValueError, "覆盖规则"):
+            self.install("--replace")
+        (self.home / "AGENTS.override.md").unlink()
+        with self.assertRaisesRegex(ValueError, "AGENTS.md"):
+            self.install("--replace")
+        self.install("--replace", "--append-agents")
+        self.assertTrue((self.home / kit.AGENTS).read_bytes().startswith(b"unchanged"))
         kit.write(self.origin / kit.GUIDES[0], b"tampered")
         with self.assertRaisesRegex(ValueError, "损坏"):
             kit.deploy(self.home, self.origin, self.url)
-        for filename in ["AGENTS.md", "AGENTS.override.md"]:
-            self.assertEqual((self.home / filename).read_bytes(), b"unchanged")
+        self.assertTrue((self.home / kit.AGENTS).read_bytes().startswith(b"unchanged"))
+        self.assertFalse((self.home / "AGENTS.override.md").exists())
 
     def test_update_conflict_missing_repair_restore(self):
         self.install()
@@ -376,6 +384,230 @@ class Installation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "跟踪"):
             kit.project(root, self.url, exclude=True)
         self.assertEqual(kit.git(root, "ls-files", "--stage"), staged)
+
+    def test_fresh_empty_or_language_uninstall(self):
+        for index, old in enumerate([None, b"", b"\xef\xbb\xbf \n", kit.LANGUAGE.encode() + b"\r\n"]):
+            home = self.base / str(index)
+            with self.subTest(old=old), patch.dict(os.environ, CODEX_HOME=str(home)):
+                if old is not None:
+                    kit.write(home / kit.AGENTS, old)
+                kit.write(home / "config.toml", b"# user config\n")
+                kit.write(home / "skills/local/notes", b"custom")
+                kit.write(home / "AGENTS.override.md", b" \n")
+                original = kit.snapshot(home)
+                self.install()
+                self.assertEqual((home / kit.AGENTS).read_bytes().count(kit.LANGUAGE.encode()), 1)
+                kit.main(["check"])
+                kit.main(["status"])
+                before = kit.snapshot(home)
+                self.install()
+                self.assertEqual(kit.snapshot(home), before)
+                kit.main(["uninstall", "--preview"])
+                self.assertEqual(kit.snapshot(home), before)
+                kit.main(["uninstall"])
+                self.assertEqual(kit.snapshot(home), original)
+                self.assertEqual((home / "config.toml").read_bytes(), b"# user config\n")
+                self.assertEqual((home / "skills/local/notes").read_bytes(), b"custom")
+                self.assertEqual((home / "AGENTS.override.md").read_bytes(), b" \n")
+
+    def test_personal_instructions_preserved_after_explicit_merge_and_update(self):
+        personal = b"# My preferences\nKeep this text.\n"
+        path = self.home / kit.AGENTS
+        kit.write(path, personal)
+        with self.assertRaisesRegex(ValueError, "AGENTS.md"):
+            self.install()
+        self.assertEqual(path.read_bytes(), personal)
+        self.install("--append-agents")
+        first = path.read_bytes()
+        self.assertTrue(first.startswith(personal))
+        self.install()
+        self.assertEqual(first, path.read_bytes())
+        kit.write(self.origin / kit.SOURCES[kit.AGENTS], b"# Updated fixture")
+        self.release("v2")
+        self.fresh("update", "--ref", "v2")
+        self.assertEqual(path.read_bytes(), personal + kit.SEPARATOR + b"# Updated fixture")
+        original = kit.snapshot(self.home)
+        path.write_bytes(b"manual edit")
+        self.fresh("uninstall", success=False)
+        self.fresh("update", "--replace", success=False)
+        self.assertEqual(path.read_bytes(), b"manual edit")
+        path.write_bytes(original[kit.AGENTS])
+        path.unlink()
+        self.fresh("repair")
+        self.assertEqual(kit.snapshot(self.home), original)
+        self.fresh("uninstall")
+        self.assertEqual(path.read_bytes(), personal)
+
+    def test_invalid_record_cannot_delete_personal_instructions(self):
+        path = self.home / kit.AGENTS
+        kit.write(path, b"Local preferences")
+        self.install("--append-agents")
+        current = path.read_bytes()
+        state = kit.installed(self.home)
+        for version in ({**state, "baseline": None}, {**state, "appended": False}):
+            kit.write(self.home / kit.STATE, kit.encoded(version))
+            self.fresh("uninstall", success=False)
+            self.fresh("check", success=False)
+            self.assertEqual(path.read_bytes(), current)
+
+    def test_migrate_legacy_and_preserve_custom_before_restore(self):
+        # The legacy script and four guides were the only files in 1.0.x manifests.
+        old = {key: b"legacy " + key.encode() for key in kit.LEGACY}
+        for key, value in old.items():
+            kit.write(self.home / key, value)
+        kit.write(self.home / kit.STATE, kit.encoded({
+            "version": "1.0.1", "repo": self.url, "sha256": kit.hashes(old)}))
+        kit.write(self.home / kit.AGENTS, kit.LANGUAGE.encode())
+        (self.home / kit.GUIDES[2]).unlink()
+        before = kit.snapshot(self.home)
+        self.install()
+        new = kit.installed(self.home)
+        self.assertEqual(new["version"], "v1")
+        self.fresh("check")
+        self.fresh("restore", new["baseline"])
+        self.assertEqual(kit.snapshot(self.home), before)
+        kit.write(self.home / kit.GUIDES[2], old[kit.GUIDES[2]])
+        backup = sorted((self.home / "mycodextoolkit/backups").iterdir())[-1].name
+        kit.write(self.home / kit.AGENTS, b"personal change")
+        with self.assertRaisesRegex(ValueError, "AGENTS.md"):
+            kit.main(["restore", backup])
+        self.assertEqual((self.home / kit.AGENTS).read_bytes(), b"personal change")
+
+    def test_git_url_spelling_migration_preserves_old_origin(self):
+        url = "https://github.com/example/kit"
+        kit.deploy(self.home, self.origin, url)
+        kit.deploy(self.home, self.origin, url + ".git")
+        self.assertEqual(kit.installed(self.home)["repo"], url)
+        with self.assertRaisesRegex(ValueError, "来源"):
+            kit.deploy(self.home, self.origin, url + "-other.git")
+
+    def test_repair_pinned_release_and_missing_manager(self):
+        self.install()
+        original = kit.snapshot(self.home)
+        kit.write(self.origin / kit.GUIDES[2], b"new")
+        self.release("v2")
+        target = self.home / kit.GUIDES[2]
+        target.unlink()
+        self.fresh("repair", "--preview")
+        self.assertFalse(target.exists())
+        self.fresh("repair")
+        self.assertEqual(kit.snapshot(self.home), original)
+        target.write_bytes(b"personal edits")
+        self.fresh("repair", success=False)
+        self.assertEqual(target.read_bytes(), b"personal edits")
+        target.unlink()
+        (self.home / kit.MANAGER).unlink()
+        self.install("--ref", "v1")
+        self.assertEqual(kit.snapshot(self.home), original)
+        kit.write(self.home / "AGENTS.override.md", b"# mask")
+        self.fresh("check", success=False)
+        self.fresh("update", success=False)
+        self.assertEqual(kit.snapshot(self.home), original)
+
+    def test_crashed_writer_recover_and_refuse_external_changes(self):
+        self.install()
+        before = kit.snapshot(self.home)
+        kit.write(self.origin / kit.GUIDES[0], b"new")
+        self.release("v2")
+        code = """from scripts import toolkit as t
+import os
+writer = t.write
+def crash(path, data, **opts):
+    writer(path, data, **opts)
+    if path == t.config_home() / t.GUIDES[0]:
+        os._exit(43)
+t.write = crash
+t.main(['update'])
+"""
+        run = subprocess.run([sys.executable, "-B", "-c", code], cwd=kit.ROOT,
+                             env=os.environ.copy(), timeout=30)
+        self.assertEqual(run.returncode, 43)
+        self.fresh("check", success=False)
+        target = self.home / kit.GUIDES[0]
+        self.assertEqual(target.read_bytes(), b"new")
+        target.write_bytes(b"other edit")
+        self.fresh("recover", success=False)
+        self.assertEqual(target.read_bytes(), b"other edit")
+        target.write_bytes(b"new")
+        self.fresh("recover")
+        self.assertEqual(kit.snapshot(self.home), before)
+        self.fresh("check")
+
+    def test_profile_link_and_duplicate_keys_rejected(self):
+        kit.write(self.home / kit.STATE, b'{"version": "1", "version":"2"}')
+        with self.assertRaisesRegex(ValueError, "重复"):
+            self.install()
+        outside = self.base / "extra"
+        outside.mkdir()
+        link = self.base / "alias"
+        if os.name == "nt":
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(outside)],
+                           check=True, capture_output=True)
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+        with patch.dict(os.environ, CODEX_HOME=str(link / "profile")), self.assertRaisesRegex(ValueError, "链接"):
+            self.install()
+        self.assertFalse((outside / "profile").exists())
+
+    def test_default_config_home_when_unset_or_empty(self):
+        with patch.object(Path, "home", return_value=self.base), patch.dict(os.environ):
+            os.environ.pop("CODEX_HOME", None)
+            self.assertEqual(kit.config_home(), self.base / ".codex")
+            os.environ["CODEX_HOME"] = ""
+            self.assertEqual(kit.config_home(), self.base / ".codex")
+            os.environ["CODEX_HOME"] = "relative"
+            with self.assertRaisesRegex(ValueError, "绝对路径"):
+                kit.config_home()
+
+    def test_missing_template_cannot_be_installed(self):
+        (self.origin / kit.SOURCES[kit.AGENTS]).unlink()
+        with self.assertRaisesRegex(ValueError, "templates/AGENTS.md"):
+            kit.deploy(self.home, self.origin, self.url)
+        self.assertEqual(kit.snapshot(self.home), dict.fromkeys((*kit.FILES, kit.STATE)))
+
+    def test_tag_cannot_be_substituted_with_branch_or_mislabeled_release(self):
+        self.install()
+        before = kit.snapshot(self.home)
+        kit.git(self.origin, "branch", "v9.0.0")
+        self.fresh("update", "--ref", "v9.0.0", success=False)
+        kit.git(self.origin, "tag", "v9.0.1")
+        self.fresh("update", "--ref", "v9.0.1", success=False)
+        self.assertEqual(kit.snapshot(self.home), before)
+
+    def test_project_rules_and_files_survive_deployment(self):
+        project = self.base / "example"
+        project.mkdir()
+        kit.git(project, "init")
+        contents = {"README.md": b"Project summary", "AGENTS.md": b"Local only",
+                    "src/AGENTS.md": b"Source rules", "tools/AGENTS.md": b"Tool rules",
+                    "src/train.py": b"# Data model fixture"}
+        for name, data in contents.items():
+            kit.write(project / name, data)
+        exclude = project / ".git/info/exclude"
+        previous = exclude.read_bytes()
+        kit.write(self.home / kit.AGENTS, kit.LANGUAGE.encode())
+        for action in (["install", "--repo", self.url], ["check"], ["uninstall"]):
+            script = self.origin / "scripts/toolkit.py" if action[0] == "install" else self.home / kit.MANAGER
+            subprocess.run([sys.executable, "-IB", script, *action], cwd=project, check=True,
+                           capture_output=True, env=os.environ.copy(), timeout=45)
+            self.assertEqual({f: (project / f).read_bytes() for f in contents}, contents)
+            self.assertEqual(exclude.read_bytes(), previous)
+            self.assertFalse((project / "CodexDir").exists())
+
+    def test_old_complete_rules_require_local_review_without_echoing(self):
+        import io
+        from contextlib import redirect_stdout
+        local = b"\n".join(f"## {i}. PrivateFixture{i}".encode() for i in range(1, 13))
+        kit.write(self.home / kit.AGENTS, local)
+        report = io.StringIO()
+        with redirect_stdout(report):
+            self.install("--preview")
+            with self.assertRaisesRegex(ValueError, "AGENTS.md"):
+                self.install()
+        self.assertNotIn("PrivateFixture", report.getvalue())
+        self.assertIn("本地第", report.getvalue())
+        self.assertEqual((self.home / kit.AGENTS).read_bytes(), local)
+        self.assertFalse((self.home / kit.STATE).exists())
 
     def test_malformed_config_and_links(self):
         kit.write(self.home / kit.STATE, b"{")

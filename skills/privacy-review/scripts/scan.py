@@ -18,6 +18,7 @@ PRIVATE_FILES = {
 }
 PRIVATE_DIRS = {".ssh", ".aws", ".gnupg", "inputs", "outputs", "codexdir", ".venv"}
 RULES = {
+    "library-reference": re.compile(r"(?i)\blibfile_[a-z0-9_-]{8,}|\blibrary_file_id\s*[:=]"),
     "private-key": re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----"),
     "token-pattern": re.compile(
         r"(?<![\w-])(?:github_pat_[\w]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|sk-[\w-]{20,}"
