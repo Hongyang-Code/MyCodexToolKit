@@ -1,6 +1,6 @@
 # MyCodexToolKit
 
-> 开发分支，尚未发布。完整的全局指令模板仍待核验。请勿从这个分支安装或运行候选版本命令。已发布的 [v1.0.1](https://github.com/Hongyang-Code/MyCodexToolKit/tree/v1.0.1) 只安装指南和管理程序。
+[Windows、Linux、WSL、SSH 一键安装](docs/install.md) · [版本记录](CHANGELOG.md) · [可选启动提示](docs/hooks.md)
 
 MyCodexToolKit 为同一台机器上的 Codex 会话提供项目文档、实验、知识复用和个人工具使用约定。每个运行环境安装一次。项目是否启用文档管理、哪些文档需要维护，由你按项目选择。普通问答不下载个人 Skill，也不自动更新。
 
@@ -82,7 +82,7 @@ Git 项目的锁和下载暂存目录位于 Git 公共目录的 `mycodextoolkit/
 3. 打开返回的 `skills/index.json`，按描述匹配。用 `mycodextoolkit project . --read-only --skill server-connect` 得到入口，读取后从项目根运行 `python CodexDir/MyCodexToolKit/skills/server-connect/scripts/probe.py`。检查系统、解释器、工具和所在环境，不能仅凭一个环境变量推断已获得计算节点。
 4. 换个新对话说“用个人工具库检查此环境的 GPU 可见性，不分配资源”。确认同一项目后只读复用，选择 `gpu-check`。重开会话不需要重新复制。若未下载且只准读取，说明缺失，按现有能力只读排查。
 
-可在首次获取时用 `--ref` 指定已核实的发布标签。只有明确要求更新该项目时才用 `mycodextoolkit project . --update` 或加 `--ref <新标签>`。仅允许快进，分叉、本地修改、错误来源会中止，保留原工作。确认独立的子项目须从子项目根重新运行。不要对工具库使用 `git add -f`，也不要共用工作树或跨项目链接。项目副本中的 `guides/` 只随仓库分发。
+首次获取默认使用全局管理器安装版本对应的标签。也可用 `--ref` 指定已核实的发布标签。只有明确要求更新该项目时才用 `mycodextoolkit project . --update` 或加 `--ref <新标签>`。仅允许快进，分叉、本地修改、错误来源会中止，保留原工作。确认独立的子项目须从子项目根重新运行。不要对工具库使用 `git add -f`，也不要共用工作树或跨项目链接。项目副本中的 `guides/` 只随仓库分发。
 
 **后来才启用 Git 的项目**在 `git init` 后、第一次 `git add` 前，先获准执行 `mycodextoolkit project . --exclude`。否则父项目可能会记录嵌套仓库的提交指针。已经暂存时管理脚本会停止，请先核对暂存区。
 
@@ -115,6 +115,6 @@ Git 项目的锁和下载暂存目录位于 Git 公共目录的 `mycodextoolkit/
 
 参见[验证说明](docs/validation.md)和[版本记录](CHANGELOG.md)。
 
-在工具库根运行 `python scripts/toolkit.py index --write` 更新索引和发布校验清单，再执行 `python scripts/toolkit.py index`。指南和管理脚本变动时同步检查版本。每个 Skill 文件头按顺序用单行 `name`、`description`。运行 `python -m unittest discover -s tests -v` 测试管理、隐私和服务器工具。安装 `skills/paper-reader/requirements.txt` 中的依赖后，可用 `python tests/run_legacy.py` 运行各迁移模块的测试。测试使用临时镜像与合成材料，不要求连接集群。`news-chaser` 的人工案例见 [验收说明](skills/news-chaser/tests/acceptance.md)。
+在工具库根运行 `python scripts/toolkit.py index --write` 更新索引和发布校验清单，再执行 `python scripts/toolkit.py index`。全局模板、指南和管理脚本变动时同步检查版本。配套标签与安装命令须匹配管理脚本的 VERSION。更改启动脚本后重新计算安装入口的 SHA-256。每个 Skill 文件头按顺序用单行 `name`、`description`。运行 `python -m unittest discover -s tests -v` 测试管理、隐私和服务器工具。安装 `skills/paper-reader/requirements.txt` 中的依赖后，可用 `python tests/run_legacy.py` 运行各迁移模块的测试。测试使用临时镜像与合成材料，不要求连接集群。`news-chaser` 的人工案例见 [验收说明](skills/news-chaser/tests/acceptance.md)。
 
 修改任何 AI 工具后按 [隐私审查](skills/privacy-review/SKILL.md) 执行。`python skills/privacy-review/scripts/scan.py .` 扫描本地目录，`python skills/privacy-review/scripts/scan.py --staged .` 复查完整暂存快照。检查已有 hooks 设置，愿意在此克隆启用时执行 `git config --local core.hooksPath .githooks`。本地钩子可被跳过。CI 只能在上传后运行，发布前还要人工复核提交内容和提交身份。

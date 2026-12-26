@@ -55,3 +55,41 @@ class ProjectGuideTests(unittest.TestCase):
         self.assertEqual(enabled["documents"], {key: CHOICES[key] for key in ("state", "log")})
         self.assertTrue(enabled["parent"])
         self.assertTrue(all(link["path"] and link["purpose"] for link in enabled["related_projects"]))
+
+
+class GlobalTemplateTests(unittest.TestCase):
+    """Verify the distributed instructions even when the user has no guides yet."""
+
+    @classmethod
+    def setUpClass(cls):
+        from scripts import toolkit
+        cls.kit = toolkit
+        cls.text = (toolkit.ROOT / toolkit.SOURCES[toolkit.AGENTS]).read_text(encoding="utf-8")
+        cls.first_visit = cls.text.split("## 9. ", 1)[1].split("## 10. ", 1)[0]
+        cls.setup = cls.text.split("### 12.2 ", 1)[1].split("### 12.3 ", 1)[0]
+
+    def test_template_sections_and_fallback(self):
+        self.assertEqual(re.findall(r"^## (\d+)\. ", self.text, re.M), list(map(str, range(1, 13))))
+        self.assertIn("默认使用简体中文回答", self.text)
+        self.assertIn("缺少指南", self.first_visit)
+        self.assertIn("只读限制约束写入，不妨碍提问", self.first_visit)
+        self.assertIn("无人值守", self.first_visit)
+        self.assertIn("同一会话对同一项目不再主动询问", self.first_visit)
+        self.assertIn("不套用父项目的选择", self.first_visit)
+        self.assertIn("不当成首次使用", self.first_visit)
+        self.assertIn("不额外创建", self.first_visit)
+        self.assertEqual(re.findall(r"^- \*\*([ABC])\. ", self.first_visit, re.M), list("ABC"))
+        for key, path in CHOICES.items():
+            self.assertIn(f"`{key}` | `{path}`", self.first_visit)
+
+    def test_setup_matches_distribution(self):
+        kit = self.kit
+        files, version = kit.distribution(kit.ROOT)
+        self.assertEqual(kit.VERSION, version)
+        self.assertEqual(set(files), set(kit.SOURCES))
+        for rel in (*files, kit.STATE):
+            self.assertIn(f"`{rel}`", self.setup)
+        self.assertIn(f"`v{version}`", self.setup)
+        self.assertIn("repair --preview", self.setup)
+        self.assertIn("不自动安装", self.setup)
+        self.assertNotIn("v1.0.1", self.setup)

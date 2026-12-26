@@ -1,10 +1,12 @@
 {
   "sha256": {
+    "AGENTS.md": "03ab6d1feee1ae1b7b0be8735faa17ba0bd13f890213cb5ca429550e7949e34a",
     "guides/experiment.md": "1cea4228fe749804ad2d34749bf937d4289b1c7f3f213e5c81a60c13ca5d25c5",
     "guides/knowledge.md": "feeb141be4da75b6bf5fe8c280071fe50f59078346ffe412da7ac1fecadf2aa6",
-    "guides/project.md": "b859c51b5d5e151c2a6d7df36aa9c152999db4776f53258aafd4b57f1790d2e4",
-    "guides/skills.md": "e8ce48634815b4b18def5cf84176e66e0dbe66d502756cc696fe0a7c30a6b210",
-    "mycodextoolkit/toolkit.py": "a78379fb5e34da7cd27a4a24ca1443b02b1f5bf7192d8d9a94f3fb12e577b5b2"
+    "guides/project.md": "7970b2329de7d34950fe2d297e0a367166cc58131d5791d3c7a262e756439954",
+    "guides/skills.md": "7623508f9937788844b20894ae5348fd32108c300c0ef6b2afe4fa659b4d26b5",
+    "mycodextoolkit/session_hook.py": "ac4c0a0b676dfd59057e893046be8d8851827a05ec2904daecc4b5080d201d00",
+    "mycodextoolkit/toolkit.py": "c7620bf52e1367ded25b99223aee3450ea4f4be5c0a225d5c56361e91de2e02e"
   },
-  "version": "1.0.1"
+  "version": "1.1.0"
 }

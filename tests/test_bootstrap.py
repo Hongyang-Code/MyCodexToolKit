@@ -21,7 +21,13 @@ TAG = "v" + kit.VERSION
 SHELL = "powershell" if os.name == "nt" else "bash"
 SCRIPT = b"""import os, sys
 from pathlib import Path
-assert sys.flags.isolated and sys.argv[1:] == ['install']
+assert sys.flags.isolated
+if sys.argv[1:] == ['install', '--preview']:
+    sys.exit(int(os.environ.get('PREVIEW_EXIT', '0')))
+if sys.argv[1:] == ['check']:
+    assert (Path(os.environ['CODEX_HOME']) / 'marker').is_file()
+    sys.exit(int(os.environ.get('CHECK_EXIT', '0')))
+assert sys.argv[1:] == ['install']
 assert Path.cwd() == Path(__file__).resolve().parents[1]
 home = Path(os.environ['CODEX_HOME'])
 home.mkdir(parents=True, exist_ok=True)
@@ -96,20 +102,18 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.home / "marker").read_text(), "install")
 
-    def test_real_installer_with_synthetic_release(self):
+    def test_official_template_and_installer(self):
         for name, relative in kit.SOURCES.items():
             target = self.origin / relative
             target.parent.mkdir(exist_ok=True, parents=True)
-            if name == kit.AGENTS:
-                target.write_bytes(b"# Test fixture only\n")
-            else:
-                shutil.copyfile(ROOT / relative, target)
-        self.manifest["sha256"] = kit.hashes(kit.manifest(self.origin))
+            shutil.copyfile(ROOT / relative, target)
+        self.manifest = json.loads((ROOT / "release.json").read_bytes())
+        self.assertEqual(self.manifest["sha256"], kit.hashes(kit.manifest(self.origin)))
         self.publish()
         result = self.launch(GIT_DIR=str(self.base / "other.git"), GIT_WORK_TREE=str(self.base))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(kit.installed(self.home)["version"], kit.VERSION)
-        self.assertEqual((self.home / kit.AGENTS).read_bytes(), b"# Test fixture only\n")
+        self.assertEqual((self.home / kit.AGENTS).read_bytes(), (ROOT / kit.SOURCES[kit.AGENTS]).read_bytes())
         check = subprocess.run([sys.executable, "-IB", "-X", "utf8", str(self.home / kit.MANAGER), "check"],
                                env=self.env, cwd=self.base, capture_output=True, timeout=20)
         self.assertEqual(check.returncode, 0, check.stderr.decode(errors="replace"))
@@ -173,6 +177,15 @@ class Bootstrap(unittest.TestCase):
         self.publish()
         self.assertNotEqual(self.launch().returncode, 0)
         self.assertFalse(self.home.exists())
+
+    def test_preview_failure_stops_before_installation(self):
+        self.publish()
+        self.assertNotEqual(self.launch(PREVIEW_EXIT="1").returncode, 0)
+        self.assertFalse(self.home.exists())
+
+    def test_check_failure_propagates(self):
+        self.publish()
+        self.assertNotEqual(self.launch(CHECK_EXIT="1").returncode, 0)
 
     def test_installer_error_propagates(self):
         self.publish()

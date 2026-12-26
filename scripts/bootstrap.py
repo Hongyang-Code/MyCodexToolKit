@@ -69,8 +69,12 @@ def install(url, tag):
         if (info["version"] != tag[1:] or
                 hashlib.sha256(installer.read_bytes()).hexdigest() != info["sha256"]["mycodextoolkit/toolkit.py"]):
             raise ValueError("发布版本或安装脚本校验失败")
-        return subprocess.call([sys.executable, "-IB", "-X", "utf8", installer, "install"],
-                               cwd=repo, env=env)
+        for args in (("install", "--preview"), ("install",), ("check",)):
+            result = subprocess.call([sys.executable, "-IB", "-X", "utf8", installer, *args],
+                                     cwd=repo, env=env)
+            if result:
+                return result
+        return 0
 
 
 if __name__ == "__main__":

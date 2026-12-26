@@ -609,6 +609,23 @@ t.main(['update'])
         self.assertEqual((self.home / kit.AGENTS).read_bytes(), local)
         self.assertFalse((self.home / kit.STATE).exists())
 
+    def test_initial_clone_pinned_and_existing_project_not_retargeted(self):
+        self.install()
+        initial = kit.head(self.origin)
+        kit.write(self.origin / kit.GUIDES[0], b"v2")
+        self.release("v2")
+        project = self.base / "pin"
+        project.mkdir()
+        kit.git(project, "init")
+        self.fresh("project", str(project), "--exclude")
+        self.assertEqual(kit.head(project / kit.PROJECT), initial)
+        self.fresh("update", "--ref", "v2")
+        self.fresh("project", str(project), "--read-only")
+        self.fresh("project", str(project), "--exclude")
+        self.assertEqual(kit.head(project / kit.PROJECT), initial)
+        self.fresh("project", str(project), "--update", "--ref", "v2")
+        self.assertEqual(kit.head(project / kit.PROJECT), kit.head(self.origin))
+
     def test_malformed_config_and_links(self):
         kit.write(self.home / kit.STATE, b"{")
         with self.assertRaises(ValueError):

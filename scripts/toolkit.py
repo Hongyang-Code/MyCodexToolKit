@@ -612,7 +612,7 @@ def check_ignore(parent, rel):
         return False
 
 
-def project(root, source, *, name=None, readonly=False, exclude=False, update=False, ref=None):
+def project(root, source, *, name=None, readonly=False, exclude=False, update=False, ref=None, initial_ref=None):
     require(root.is_dir(), "项目不存在，请给出已确认的项目根目录")
     root = root.absolute()
     require(root == root.resolve() and root != root.parent, "请使用真实项目路径，拒绝链接或磁盘根目录")
@@ -636,6 +636,9 @@ def project(root, source, *, name=None, readonly=False, exclude=False, update=Fa
         key = digest(os.path.normcase(str(root)).encode())
         lock = safe(Path(tempfile.gettempdir()).resolve(), f"mycodextoolkit-{key}.lock")
     with locked(lock, readonly=readonly):
+        # Choose a default only for the initial clone, after acquiring the per-project lock.
+        if not (readonly or update or ref or os.path.lexists(safe(root, PROJECT))):
+            ref = initial_ref
         checkout(root, source, name, readonly, exclude, update, ref,
                  lock.parent if parent is not None else safe(root, "CodexDir"))
 
@@ -730,6 +733,8 @@ def main(argv=None):
         guard = (locked(safe(common_dir(parent), "mycodextoolkit/index.lock"), readonly=not args.write)
                  if parent else nullcontext())
         with guard:
+            require(f"配套发布标签 `v{VERSION}`" in safe(ROOT, SOURCES[AGENTS]).read_text(encoding="utf-8"),
+                    "请同步模板的配套发布标签和管理程序版本")
             items = {"skills/index.json": skill_index(ROOT),
                      "release.json": encoded({"version": VERSION, "sha256": hashes(manifest(ROOT))})}
             for path, data in items.items():
@@ -788,7 +793,8 @@ def main(argv=None):
         if args.action == "project":
             require(not changed, "本机配置不完整或已修改，请先 check 并核对")
             return project(args.root, url, name=args.skill, readonly=args.read_only,
-                           exclude=args.exclude, update=args.update, ref=args.ref)
+                           exclude=args.exclude, update=args.update, ref=args.ref,
+                           initial_ref="v" + state["version"].removeprefix("v"))
     deploy(home, None, url, args.replace, args.preview, args.ref,
            append_agents=getattr(args, "append_agents", False))
 
